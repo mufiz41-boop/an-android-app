@@ -2,7 +2,6 @@ package com.example.media
 
 import android.content.ContentValues
 import android.content.Context
-import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -26,9 +25,9 @@ import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
-import androidx.core.content.FileProvider
 import com.example.data.model.RoutePoint
 import com.example.data.model.RunSession
+import com.example.ui.components.STEPSIX_SATELLITE_STYLE_JSON
 import com.example.ui.util.formatDistanceKm
 import com.example.ui.util.formatDuration
 import com.example.ui.util.formatInteger
@@ -159,28 +158,6 @@ object ReliveStoryVideoExporter {
         } ?: error("Gagal membuka tujuan penyimpanan video.")
     }
 
-    fun launchShareStoryIntent(
-        context: Context,
-        mp4File: File,
-        runTitle: String,
-    ) {
-        val uri = FileProvider.getUriForFile(
-            context,
-            "${context.packageName}.fileprovider",
-            mp4File,
-        )
-        val intent = Intent(Intent.ACTION_SEND).apply {
-            type = "video/mp4"
-            putExtra(Intent.EXTRA_STREAM, uri)
-            putExtra(Intent.EXTRA_TEXT, "$runTitle • Direkam dengan StepSix")
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        val chooser = Intent.createChooser(intent, "Bagikan Video Story").apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        context.startActivity(chooser)
-    }
-
     private fun copyFileToStream(source: File, out: OutputStream) {
         FileInputStream(source).use { input ->
             val buffer = ByteArray(16 * 1024)
@@ -219,7 +196,7 @@ object ReliveStoryVideoExporter {
             try {
                 val options = MapSnapshotter.Options(STORY_WIDTH, STORY_HEIGHT)
                     .withPixelRatio(1f)
-                    .withStyleBuilder(Style.Builder().fromUri(STYLE_OPENFREEMAP_LIBERTY))
+                    .withStyleBuilder(Style.Builder().fromJson(STEPSIX_SATELLITE_STYLE_JSON))
 
                 if (routePoints.size >= 2) {
                     var minLat = Double.MAX_VALUE
@@ -374,9 +351,35 @@ object ReliveStoryVideoExporter {
         throw lastError ?: IllegalStateException("Gagal membuat video MP4 dengan encoder perangkat.")
     }
 
+    private fun isEmulatorDevice(): Boolean {
+        return (Build.FINGERPRINT.startsWith("generic", ignoreCase = true) ||
+            Build.FINGERPRINT.startsWith("unknown", ignoreCase = true) ||
+            Build.FINGERPRINT.contains("emulator", ignoreCase = true) ||
+            Build.MODEL.contains("google_sdk", ignoreCase = true) ||
+            Build.MODEL.contains("Emulator", ignoreCase = true) ||
+            Build.MODEL.contains("Android SDK built for", ignoreCase = true) ||
+            Build.HARDWARE.contains("goldfish", ignoreCase = true) ||
+            Build.HARDWARE.contains("ranchu", ignoreCase = true) ||
+            Build.HARDWARE.contains("cutf", ignoreCase = true) ||
+            Build.PRODUCT.contains("sdk", ignoreCase = true) ||
+            Build.PRODUCT.contains("emulator", ignoreCase = true))
+    }
+
     private fun findAvcEncoders(): List<String?> {
         val list = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
-            .filter { it.isEncoder && it.supportedTypes.any { t -> t.equals(MediaFormat.MIMETYPE_VIDEO_AVC, ignoreCase = true) } }
+            .filter { info ->
+                if (!info.isEncoder) return@filter false
+                if (!info.supportedTypes.any { t -> t.equals(MediaFormat.MIMETYPE_VIDEO_AVC, ignoreCase = true) }) {
+                    return@filter false
+                }
+                val caps = try {
+                    info.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC)
+                } catch (_: Throwable) {
+                    null
+                }
+                val videoCaps = caps?.videoCapabilities
+                videoCaps == null || videoCaps.isSizeSupported(STORY_WIDTH, STORY_HEIGHT)
+            }
         val software = list.filter {
             it.name.startsWith("c2.android.", ignoreCase = true) ||
                 it.name.startsWith("OMX.google.", ignoreCase = true)
@@ -384,8 +387,13 @@ object ReliveStoryVideoExporter {
         val nonGoldfishHardware = list.filter {
             !it.name.contains("goldfish", ignoreCase = true) && it.name !in software
         }.map { it.name }
-        // Prefer real device hardware encoder first (skipping buggy emulator goldfish if software exists), then software fallback
-        val ordered = (nonGoldfishHardware + software).distinct()
+        // On emulators, software AVC encoders (c2.android.avc.encoder) are far more reliable with MediaMuxer
+        // than virtualized codecs; on real phones, prefer hardware first with software fallback.
+        val ordered = if (isEmulatorDevice()) {
+            (software + nonGoldfishHardware).distinct()
+        } else {
+            (nonGoldfishHardware + software).distinct()
+        }
         return if (ordered.isNotEmpty()) ordered else listOf(null)
     }
 
@@ -418,10 +426,15 @@ object ReliveStoryVideoExporter {
         val frameBitmap = Bitmap.createBitmap(STORY_WIDTH, STORY_HEIGHT, Bitmap.Config.ARGB_8888)
         val frameCanvas = Canvas(frameBitmap)
         val argbPixels = IntArray(STORY_WIDTH * STORY_HEIGHT)
+        val yRowScratch = ByteArray(STORY_WIDTH)
+        val uRowScratch = ByteArray(STORY_WIDTH / 2)
+        val vRowScratch = ByteArray(STORY_WIDTH / 2)
 
         var muxer: MediaMuxer? = null
         var pendingOutputFormat: MediaFormat? = null
+        var codecConfigData: ByteArray? = null
         var muxerStarted = false
+        var muxerStopped = false
         var trackIndex = -1
         var encodedFrameCount = 0L
         var lastPtsUs = -1L
@@ -449,11 +462,20 @@ object ReliveStoryVideoExporter {
                         val encodedData = codec.getOutputBuffer(outputIndex)
                         if (encodedData != null) {
                             if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
+                                if (bufferInfo.size > 0 && codecConfigData == null) {
+                                    val csdBytes = ByteArray(bufferInfo.size)
+                                    encodedData.position(bufferInfo.offset)
+                                    encodedData.get(csdBytes)
+                                    codecConfigData = csdBytes
+                                }
                                 bufferInfo.size = 0
                             }
                             if (bufferInfo.size > 0) {
                                 if (!muxerStarted) {
                                     val outFmt = pendingOutputFormat ?: codec.outputFormat
+                                    if (!outFmt.containsKey("csd-0") && codecConfigData != null) {
+                                        outFmt.setByteBuffer("csd-0", ByteBuffer.wrap(codecConfigData))
+                                    }
                                     val newMuxer = MediaMuxer(
                                         outputFile.absolutePath,
                                         MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4,
@@ -465,11 +487,14 @@ object ReliveStoryVideoExporter {
                                 }
                                 encodedData.position(bufferInfo.offset)
                                 encodedData.limit(bufferInfo.offset + bufferInfo.size)
-                                val safePts = max(lastPtsUs + 1L, bufferInfo.presentationTimeUs)
-                                bufferInfo.presentationTimeUs = safePts
-                                lastPtsUs = safePts
-                                encodedFrameCount++
-                                muxer?.writeSampleData(trackIndex, encodedData, bufferInfo)
+                                if (encodedData.remaining() > 0) {
+                                    val safePts = max(lastPtsUs + 1L, bufferInfo.presentationTimeUs)
+                                    bufferInfo.presentationTimeUs = safePts
+                                    bufferInfo.flags = bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM.inv()
+                                    lastPtsUs = safePts
+                                    muxer?.writeSampleData(trackIndex, encodedData, bufferInfo)
+                                    encodedFrameCount++
+                                }
                             }
                         }
                         codec.releaseOutputBuffer(outputIndex, false)
@@ -503,10 +528,20 @@ object ReliveStoryVideoExporter {
 
                 val inputIndex = dequeueInputBufferWithDrain()
                 val ptsUs = frameIdx * frameDurationUs
+                val inputBufferCapacity = codec.getInputBuffer(inputIndex)?.capacity()
                 val inputImage = codec.getInputImage(inputIndex)
                 if (inputImage != null) {
-                    val writtenBytes = writeArgbToYuvImage(argbPixels, STORY_WIDTH, STORY_HEIGHT, inputImage)
-                    codec.queueInputBuffer(inputIndex, 0, writtenBytes, ptsUs, 0)
+                    val writtenBytes = writeArgbToYuvImage(
+                        argb = argbPixels,
+                        width = STORY_WIDTH,
+                        height = STORY_HEIGHT,
+                        image = inputImage,
+                        yRowScratch = yRowScratch,
+                        uRowScratch = uRowScratch,
+                        vRowScratch = vRowScratch,
+                    )
+                    val queueSize = inputBufferCapacity ?: writtenBytes
+                    codec.queueInputBuffer(inputIndex, 0, queueSize, ptsUs, 0)
                 } else {
                     val inputBuffer = codec.getInputBuffer(inputIndex)
                         ?: error("Buffer input encoder tidak tersedia.")
@@ -533,6 +568,13 @@ object ReliveStoryVideoExporter {
             if (encodedFrameCount == 0L || !muxerStarted) {
                 error("Tidak ada frame video yang berhasil dirender.")
             }
+
+            // Stop muxer on the happy path so any finalization failure triggers codec fallback
+            val activeMuxer = muxer
+            if (activeMuxer != null) {
+                muxerStopped = true
+                activeMuxer.stop()
+            }
         } finally {
             frameBitmap.recycle()
             try {
@@ -545,11 +587,12 @@ object ReliveStoryVideoExporter {
             }
             val activeMuxer = muxer
             if (activeMuxer != null) {
-                try {
-                    if (muxerStarted && encodedFrameCount > 0L) {
+                if (muxerStarted && !muxerStopped && encodedFrameCount > 0L) {
+                    muxerStopped = true
+                    try {
                         activeMuxer.stop()
+                    } catch (_: Throwable) {
                     }
-                } catch (_: Throwable) {
                 }
                 try {
                     activeMuxer.release()
@@ -564,6 +607,9 @@ object ReliveStoryVideoExporter {
         width: Int,
         height: Int,
         image: Image,
+        yRowScratch: ByteArray,
+        uRowScratch: ByteArray,
+        vRowScratch: ByteArray,
     ): Int {
         val planes = image.planes
         val yBuffer = planes[0].buffer
@@ -576,6 +622,10 @@ object ReliveStoryVideoExporter {
         val uPixelStride = planes[1].pixelStride
         val vRowStride = planes[2].rowStride
         val vPixelStride = planes[2].pixelStride
+
+        val uvWidth = width / 2
+        val packedY = yPixelStride == 1
+        val packedUv = uPixelStride == 1 && vPixelStride == 1
 
         var argbIndex = 0
         for (row in 0 until height) {
@@ -591,16 +641,36 @@ object ReliveStoryVideoExporter {
                 val g = (pixel shr 8) and 0xFF
                 val b = pixel and 0xFF
 
-                val y = (((66 * r + 129 * g + 25 * b + 128) shr 8) + 16).coerceIn(0, 255)
-                yBuffer.put(yRowOffset + col * yPixelStride, y.toByte())
+                val y = (((66 * r + 129 * g + 25 * b + 128) shr 8) + 16).coerceIn(0, 255).toByte()
+                if (packedY) {
+                    yRowScratch[col] = y
+                } else {
+                    yBuffer.put(yRowOffset + col * yPixelStride, y)
+                }
 
                 if (isEvenRow && (col and 1) == 0) {
                     val uvCol = col shr 1
-                    val u = (((-38 * r - 74 * g + 112 * b + 128) shr 8) + 128).coerceIn(0, 255)
-                    val v = (((112 * r - 94 * g - 18 * b + 128) shr 8) + 128).coerceIn(0, 255)
-                    uBuffer.put(uRowOffset + uvCol * uPixelStride, u.toByte())
-                    vBuffer.put(vRowOffset + uvCol * vPixelStride, v.toByte())
+                    val u = (((-38 * r - 74 * g + 112 * b + 128) shr 8) + 128).coerceIn(0, 255).toByte()
+                    val v = (((112 * r - 94 * g - 18 * b + 128) shr 8) + 128).coerceIn(0, 255).toByte()
+                    if (packedUv) {
+                        uRowScratch[uvCol] = u
+                        vRowScratch[uvCol] = v
+                    } else {
+                        uBuffer.put(uRowOffset + uvCol * uPixelStride, u)
+                        vBuffer.put(vRowOffset + uvCol * vPixelStride, v)
+                    }
                 }
+            }
+
+            if (packedY) {
+                yBuffer.position(yRowOffset)
+                yBuffer.put(yRowScratch, 0, width)
+            }
+            if (isEvenRow && packedUv) {
+                uBuffer.position(uRowOffset)
+                uBuffer.put(uRowScratch, 0, uvWidth)
+                vBuffer.position(vRowOffset)
+                vBuffer.put(vRowScratch, 0, uvWidth)
             }
         }
 
@@ -685,7 +755,7 @@ private class StoryFrameRenderer(
         )
     }
     private val ghostPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(135, 148, 163, 184)
+        color = Color.argb(175, 226, 232, 240)
         strokeWidth = 6f
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
@@ -693,8 +763,15 @@ private class StoryFrameRenderer(
         pathEffect = DashPathEffect(floatArrayOf(12f, 12f), 0f)
     }
     private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(95, 0, 229, 163)
-        strokeWidth = 22f
+        color = Color.argb(115, 0, 229, 163)
+        strokeWidth = 24f
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val casingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(7, 28, 23)
+        strokeWidth = 14f
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
@@ -831,6 +908,7 @@ private class StoryFrameRenderer(
             activePath.lineTo(headX, headY)
 
             canvas.drawPath(activePath, glowPaint)
+            canvas.drawPath(activePath, casingPaint)
             canvas.drawPath(activePath, trailPaint)
 
             // Start marker

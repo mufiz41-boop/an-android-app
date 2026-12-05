@@ -17,6 +17,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.GpsFixed
+import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -76,6 +77,62 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 private const val STYLE_OPENFREEMAP_LIBERTY = "https://tiles.openfreemap.org/styles/liberty"
+internal const val STEPSIX_SATELLITE_STYLE_JSON = """
+{
+  "version": 8,
+  "name": "StepSix Satellite Relief",
+  "sources": {
+    "esri-satellite": {
+      "type": "raster",
+      "tiles": [
+        "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"
+      ],
+      "tileSize": 256,
+      "maxzoom": 19
+    },
+    "esri-roads": {
+      "type": "raster",
+      "tiles": [
+        "https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}"
+      ],
+      "tileSize": 256,
+      "maxzoom": 19
+    },
+    "esri-places": {
+      "type": "raster",
+      "tiles": [
+        "https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}"
+      ],
+      "tileSize": 256,
+      "maxzoom": 19
+    }
+  },
+  "layers": [
+    {
+      "id": "esri-satellite-layer",
+      "type": "raster",
+      "source": "esri-satellite"
+    },
+    {
+      "id": "esri-roads-layer",
+      "type": "raster",
+      "source": "esri-roads",
+      "paint": {
+        "raster-opacity": 0.72
+      }
+    },
+    {
+      "id": "esri-places-layer",
+      "type": "raster",
+      "source": "esri-places",
+      "paint": {
+        "raster-opacity": 0.92
+      }
+    }
+  ]
+}
+"""
+
 private const val SRC_GHOST_ROUTE = "stepsix-ghost-route-src"
 private const val SRC_ACTIVE_ROUTE = "stepsix-active-route-src"
 private const val SRC_START_MARKER = "stepsix-start-marker-src"
@@ -83,6 +140,7 @@ private const val SRC_HEAD_MARKER = "stepsix-head-marker-src"
 
 private const val LYR_GHOST_ROUTE = "stepsix-ghost-route-lyr"
 private const val LYR_ACTIVE_GLOW = "stepsix-active-glow-lyr"
+private const val LYR_ACTIVE_CASING = "stepsix-active-casing-lyr"
 private const val LYR_ACTIVE_LINE = "stepsix-active-line-lyr"
 private const val LYR_START_MARKER = "stepsix-start-marker-lyr"
 private const val LYR_HEAD_HALO = "stepsix-head-halo-lyr"
@@ -203,6 +261,7 @@ fun ReliveMapLibreView(
     var loadedStyle by remember(mapView) { mutableStateOf<Style?>(null) }
     var isMapDestroyed by remember(mapView) { mutableStateOf(false) }
     var mapLoadFailed by remember(mapView) { mutableStateOf(false) }
+    var useSatellite by remember { mutableStateOf(true) }
     var followUser by remember { mutableStateOf(true) }
     var smoothedBearing by remember { mutableStateOf(0.0) }
     val currentIsPlaying by rememberUpdatedState(isPlaying)
@@ -269,13 +328,23 @@ fun ReliveMapLibreView(
                     followUser = false
                 }
             }
+        }
+    }
 
-            map.setStyle(Style.Builder().fromUri(STYLE_OPENFREEMAP_LIBERTY)) { style ->
-                if (isMapDestroyed || mapView.isDestroyed) return@setStyle
-                mapLoadFailed = false
-                ensureRouteSourcesAndLayers(style)
-                loadedStyle = style
-            }
+    LaunchedEffect(mapInstance, useSatellite, isMapDestroyed) {
+        if (isMapDestroyed || mapView.isDestroyed) return@LaunchedEffect
+        val map = mapInstance ?: return@LaunchedEffect
+        loadedStyle = null
+        val styleBuilder = if (useSatellite) {
+            Style.Builder().fromJson(STEPSIX_SATELLITE_STYLE_JSON)
+        } else {
+            Style.Builder().fromUri(STYLE_OPENFREEMAP_LIBERTY)
+        }
+        map.setStyle(styleBuilder) { style ->
+            if (isMapDestroyed || mapView.isDestroyed) return@setStyle
+            mapLoadFailed = false
+            ensureRouteSourcesAndLayers(style)
+            loadedStyle = style
         }
     }
 
@@ -456,25 +525,55 @@ fun ReliveMapLibreView(
             }
         }
 
-        // Top-right Re-center button if user panned manually
-        if (!followUser) {
+        // Top-right Controls: Map Style Toggle (Satelit / Kota 3D) + Re-center
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(12.dp),
+        ) {
             Surface(
+                onClick = { useSatellite = !useSatellite },
                 color = Color(0xCC0B1115),
                 shape = CircleShape,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(12.dp),
             ) {
-                IconButton(
-                    onClick = { followUser = true },
-                    modifier = Modifier.size(38.dp),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.MyLocation,
-                        contentDescription = "Pusatkan kembali ke rute",
+                        imageVector = Icons.Rounded.Layers,
+                        contentDescription = "Ganti gaya peta",
                         tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp),
+                        modifier = Modifier.size(15.dp),
                     )
+                    Text(
+                        text = if (useSatellite) "Satelit" else "Kota 3D",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+
+            if (!followUser) {
+                Surface(
+                    color = Color(0xCC0B1115),
+                    shape = CircleShape,
+                ) {
+                    IconButton(
+                        onClick = { followUser = true },
+                        modifier = Modifier.size(34.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MyLocation,
+                            contentDescription = "Pusatkan kembali ke rute",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 }
             }
         }
@@ -527,9 +626,9 @@ private fun ensureRouteSourcesAndLayers(style: Style) {
         style.addLayer(
             LineLayer(LYR_GHOST_ROUTE, SRC_GHOST_ROUTE).apply {
                 setProperties(
-                    lineColor(AndroidColor.parseColor("#64748B")),
+                    lineColor(AndroidColor.parseColor("#E2E8F0")),
                     lineOpacity(0.55f),
-                    lineWidth(4f),
+                    lineWidth(3.5f),
                     lineDasharray(arrayOf(2f, 2f)),
                     lineCap(Property.LINE_CAP_ROUND),
                     lineJoin(Property.LINE_JOIN_ROUND),
@@ -543,8 +642,21 @@ private fun ensureRouteSourcesAndLayers(style: Style) {
             LineLayer(LYR_ACTIVE_GLOW, SRC_ACTIVE_ROUTE).apply {
                 setProperties(
                     lineColor(AndroidColor.parseColor("#00E5A3")),
-                    lineOpacity(0.32f),
-                    lineWidth(12f),
+                    lineOpacity(0.38f),
+                    lineWidth(14f),
+                    lineCap(Property.LINE_CAP_ROUND),
+                    lineJoin(Property.LINE_JOIN_ROUND),
+                )
+            }
+        )
+    }
+
+    if (style.getLayer(LYR_ACTIVE_CASING) == null) {
+        style.addLayer(
+            LineLayer(LYR_ACTIVE_CASING, SRC_ACTIVE_ROUTE).apply {
+                setProperties(
+                    lineColor(AndroidColor.parseColor("#071C17")),
+                    lineWidth(8.5f),
                     lineCap(Property.LINE_CAP_ROUND),
                     lineJoin(Property.LINE_JOIN_ROUND),
                 )
@@ -556,8 +668,8 @@ private fun ensureRouteSourcesAndLayers(style: Style) {
         style.addLayer(
             LineLayer(LYR_ACTIVE_LINE, SRC_ACTIVE_ROUTE).apply {
                 setProperties(
-                    lineColor(AndroidColor.parseColor("#00C896")),
-                    lineWidth(5.5f),
+                    lineColor(AndroidColor.parseColor("#00E5A3")),
+                    lineWidth(5.0f),
                     lineCap(Property.LINE_CAP_ROUND),
                     lineJoin(Property.LINE_JOIN_ROUND),
                 )

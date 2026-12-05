@@ -6,6 +6,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -33,7 +35,6 @@ import androidx.compose.material.icons.rounded.MovieCreation
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay
-import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.ViewInAr
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -47,7 +48,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
@@ -204,7 +204,7 @@ fun RunHistoryScreen(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun RunReplayDetailScreen(
     run: RunSession?,
@@ -258,7 +258,7 @@ fun RunReplayDetailScreen(
         },
     )
 
-    fun startStoryExport(shareAfterExport: Boolean) {
+    fun startStoryExport() {
         if (isExportingVideo) return
         scope.launch {
             isExportingVideo = true
@@ -278,17 +278,12 @@ fun RunReplayDetailScreen(
                     result.cacheFile
                 }
 
-                if (shareAfterExport) {
-                    ReliveStoryVideoExporter.launchShareStoryIntent(context, mp4File, run.title)
-                    exportStatusMessage = "Siap dibagikan ke Instagram / WhatsApp Story."
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    ReliveStoryVideoExporter.saveToGalleryQPlus(context, mp4File, run.title)
+                    exportStatusMessage = "Video Story 9:16 tersimpan di Galeri (Movies/StepSix)."
                 } else {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        ReliveStoryVideoExporter.saveToGalleryQPlus(context, mp4File, run.title)
-                        exportStatusMessage = "Video Story 9:16 tersimpan di Galeri (Movies/StepSix)."
-                    } else {
-                        val suggested = "StepSix_Story_${System.currentTimeMillis()}.mp4"
-                        legacySaveLauncher.launch(suggested)
-                    }
+                    val suggested = "StepSix_Story_${System.currentTimeMillis()}.mp4"
+                    legacySaveLauncher.launch(suggested)
                 }
             } catch (t: Throwable) {
                 exportErrorMessage = t.localizedMessage ?: "Gagal membuat video Story."
@@ -397,10 +392,10 @@ fun RunReplayDetailScreen(
                     shape = RoundedCornerShape(22.dp),
                 ) {
                     Column(modifier = Modifier.padding(16.dp)) {
-                        Row(
+                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -429,11 +424,12 @@ fun RunReplayDetailScreen(
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
-                                        when {
+                                        text = when {
                                             replayProgress >= 0.99f && !isPlaying -> "Ulangi"
                                             isPlaying -> "Jeda"
                                             else -> "Putar Relive"
-                                        }
+                                        },
+                                        maxLines = 1,
                                     )
                                 }
 
@@ -447,17 +443,20 @@ fun RunReplayDetailScreen(
                                             modifier = Modifier.size(16.dp),
                                         )
                                     },
-                                    label = { Text(if (is3DMode) "3D" else "2D") },
+                                    label = { Text(if (is3DMode) "3D" else "2D", maxLines = 1) },
                                     modifier = Modifier.testTag("replay_3d_toggle"),
                                 )
                             }
 
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                listOf(1, 2, 4).forEach { speed ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                listOf(1, 2).forEach { speed ->
                                     FilterChip(
                                         selected = speedMultiplier == speed,
                                         onClick = { speedMultiplier = speed },
-                                        label = { Text("${speed}x") },
+                                        label = { Text("${speed}x", maxLines = 1) },
                                         modifier = Modifier.testTag("replay_speed_${speed}x"),
                                     )
                                 }
@@ -477,28 +476,30 @@ fun RunReplayDetailScreen(
                                     .testTag("replay_scrubber_slider"),
                             )
                             if (currentFrame != null) {
+                                Spacer(modifier = Modifier.height(6.dp))
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    Text(
-                                        text = "Waktu: ${formatDuration(currentFrame.elapsedSec)}",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    ReplayMiniMetricPill(
+                                        label = "WAKTU",
+                                        value = formatDuration(currentFrame.elapsedSec),
+                                        modifier = Modifier.weight(1f),
                                     )
-                                    Text(
-                                        text = String.format(
+                                    ReplayMiniMetricPill(
+                                        label = "LAJU",
+                                        value = String.format(
                                             Locale.US,
-                                            "Kecepatan: %.1f km/j",
+                                            "%.1f km/j",
                                             currentFrame.speedMps * 3.6,
                                         ),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.primary,
+                                        highlight = true,
+                                        modifier = Modifier.weight(1f),
                                     )
-                                    Text(
-                                        text = "Elevasi: ${currentFrame.altitude.roundToInt()} m",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    ReplayMiniMetricPill(
+                                        label = "ELEVASI",
+                                        value = "${currentFrame.altitude.roundToInt()} m",
+                                        modifier = Modifier.weight(1f),
                                     )
                                 }
                             }
@@ -538,7 +539,7 @@ fun RunReplayDetailScreen(
                                     fontWeight = FontWeight.Bold,
                                 )
                                 Text(
-                                    text = "Ekspor MP4 animasi rute & statistik siap upload IG/WA Story.",
+                                    text = "Simpan MP4 animasi rute & statistik ke Galeri siap upload IG/WA Story.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -559,43 +560,21 @@ fun RunReplayDetailScreen(
                             }
                         }
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        Button(
+                            onClick = { startStoryExport() },
+                            enabled = !isExportingVideo,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("download_story_video_button"),
                         ) {
-                            Button(
-                                onClick = { startStoryExport(shareAfterExport = false) },
-                                enabled = !isExportingVideo,
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("download_story_video_button"),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Download,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Unduh MP4")
-                            }
-
-                            OutlinedButton(
-                                onClick = { startStoryExport(shareAfterExport = true) },
-                                enabled = !isExportingVideo,
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("share_story_video_button"),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Share,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Bagikan Story")
-                            }
+                            Icon(
+                                imageVector = Icons.Rounded.Download,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Unduh MP4")
                         }
 
                         if (exportStatusMessage != null) {
@@ -775,6 +754,39 @@ private fun DetailStatTile(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ReplayMiniMetricPill(
+    label: String,
+    value: String,
+    highlight: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+        shape = RoundedCornerShape(12.dp),
+        modifier = modifier,
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.labelLarge,
+                color = if (highlight) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
             )
         }
     }
