@@ -28,6 +28,8 @@ data class ActiveTrackingState(
     val currentBatteryPercent: Int = 100,
     val routePoints: List<RoutePoint> = emptyList(),
     val userWeightKg: Double = 65.0,
+    val previewLat: Double? = null,
+    val previewLng: Double? = null,
 ) {
     val batteryUsedPercent: Long
         get() = (startBatteryPercent - currentBatteryPercent).coerceIn(0, 100).toLong()
@@ -49,11 +51,19 @@ object TrackingStateHolder {
         _state.update { it.copy(userWeightKg = weightKg.coerceIn(20.0, 300.0)) }
     }
 
+    fun setPreviewLocation(lat: Double, lng: Double) {
+        _state.update { it.copy(previewLat = lat, previewLng = lng) }
+    }
+
     fun resetToIdle(mode: TrackingMode = _state.value.trackingMode, weightKg: Double = _state.value.userWeightKg) {
+        val lastLat = _state.value.previewLat
+        val lastLng = _state.value.previewLng
         _state.value = ActiveTrackingState(
             status = TrackingStatus.IDLE,
             trackingMode = mode,
             userWeightKg = weightKg,
+            previewLat = lastLat,
+            previewLng = lastLng,
         )
     }
 }

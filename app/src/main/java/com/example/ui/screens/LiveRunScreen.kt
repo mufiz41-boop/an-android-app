@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -26,6 +27,7 @@ import androidx.compose.material.icons.rounded.GpsFixed
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.ViewInAr
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -40,6 +42,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -54,13 +57,16 @@ import androidx.core.content.ContextCompat
 import com.example.data.model.TrackingMode
 import com.example.service.ActiveTrackingState
 import com.example.service.RunTrackingService
+import com.example.service.TrackingStateHolder
 import com.example.service.TrackingStatus
-import com.example.ui.components.ReliveRouteCanvas
+import com.example.ui.components.ReliveMapLibreView
 import com.example.ui.util.defaultRunTitleForHour
 import com.example.ui.util.formatDistanceKm
 import com.example.ui.util.formatDuration
 import com.example.ui.util.formatInteger
 import com.example.ui.util.formatPace
+import com.google.android.gms.location.LocationServices
+import com.google.android.gms.location.Priority
 import java.util.Calendar
 import kotlin.math.roundToInt
 
@@ -86,9 +92,34 @@ fun LiveRunScreen(
 
     var hasLocationPermission by remember { mutableStateOf(checkLocationGranted()) }
     var permissionDeniedOnce by remember { mutableStateOf(false) }
+    var is3DMap by remember { mutableStateOf(true) }
     var showFinishDialog by remember { mutableStateOf(false) }
     var runTitleInput by remember {
         mutableStateOf(defaultRunTitleForHour(Calendar.getInstance().get(Calendar.HOUR_OF_DAY)))
+    }
+
+    @SuppressLint("MissingPermission")
+    fun fetchInitialLocationPreview() {
+        if (!checkLocationGranted()) return
+        val client = LocationServices.getFusedLocationProviderClient(context)
+        client.lastLocation.addOnSuccessListener { loc ->
+            if (loc != null) {
+                TrackingStateHolder.setPreviewLocation(loc.latitude, loc.longitude)
+            } else {
+                client.getCurrentLocation(Priority.PRIORITY_BALANCED_POWER_ACCURACY, null)
+                    .addOnSuccessListener { freshLoc ->
+                        if (freshLoc != null) {
+                            TrackingStateHolder.setPreviewLocation(freshLoc.latitude, freshLoc.longitude)
+                        }
+                    }
+            }
+        }
+    }
+
+    LaunchedEffect(hasLocationPermission) {
+        if (hasLocationPermission && trackingState.previewLat == null) {
+            fetchInitialLocationPreview()
+        }
     }
 
     val requiredPermissions = remember {
@@ -166,17 +197,35 @@ fun LiveRunScreen(
                     )
                 }
 
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    shape = RoundedCornerShape(12.dp),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(
-                        text = trackingState.trackingMode.estimatedDrainLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.tertiary,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    FilterChip(
+                        selected = is3DMap,
+                        onClick = { is3DMap = !is3DMap },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.ViewInAr,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        },
+                        label = { Text(if (is3DMap) "3D" else "2D") },
+                        modifier = Modifier.testTag("live_map_3d_toggle"),
                     )
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Text(
+                            text = trackingState.trackingMode.estimatedDrainLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.tertiary,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
                 }
             }
 
@@ -225,24 +274,17 @@ fun LiveRunScreen(
                 }
             }
 
-            // Live Relive-style Route Map Canvas
-            ReliveRouteCanvas(
+            // Live Relive-style Real MapLibre 3D/2D Map
+            ReliveMapLibreView(
                 routePoints = trackingState.routePoints,
                 isLiveMode = true,
-                tilt3D = false,
-                emptyTitle = if (hasLocationPermission) {
-                    if (trackingState.status == TrackingStatus.IDLE) "Siap Merekam Rute" else "Menunggu Titik GPS..."
-                } else {
-                    "Butuh Izin Lokasi GPS"
-                },
-                emptySubtitle = if (hasLocationPermission) {
-                    "Rute akan tergambar otomatis dengan warna pace saat Anda bergerak."
-                } else {
-                    "Ketuk 'Mulai Lari' untuk memberikan izin lokasi & sensor langkah."
-                },
+                tilt3D = is3DMap,
+                previewLat = trackingState.previewLat,
+                previewLng = trackingState.previewLng,
+                statusBadgeText = if (is3DMap) "GPS LIVE 3D" else "GPS LIVE 2D",
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(250.dp),
+                    .height(270.dp),
             )
 
             if (permissionDeniedOnce && !hasLocationPermission) {

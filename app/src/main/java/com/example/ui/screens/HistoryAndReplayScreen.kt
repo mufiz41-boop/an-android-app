@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,14 +25,19 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.DirectionsRun
 import androidx.compose.material.icons.rounded.BatterySaver
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.MovieCreation
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.ViewInAr
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -37,7 +45,9 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
@@ -51,22 +61,28 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.model.RunSession
 import com.example.data.model.TrackingMode
 import com.example.data.model.UiState
-import com.example.ui.components.ReliveRouteCanvas
+import com.example.media.ReliveStoryVideoExporter
+import com.example.ui.components.ReliveMapLibreView
+import com.example.ui.components.interpolateRouteFrame
 import com.example.ui.util.formatDistanceKm
 import com.example.ui.util.formatDuration
 import com.example.ui.util.formatInteger
 import com.example.ui.util.formatPace
 import com.example.ui.util.formatTimestampDate
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.io.File
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -207,6 +223,9 @@ fun RunReplayDetailScreen(
         return
     }
 
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
     var isPlaying by remember { mutableStateOf(run.routePoints.size >= 2) }
     var replayProgress by remember { mutableFloatStateOf(if (run.routePoints.size >= 2) 0f else 1f) }
     var speedMultiplier by remember { mutableIntStateOf(2) }
@@ -214,6 +233,70 @@ fun RunReplayDetailScreen(
     var showRenameDialog by remember { mutableStateOf(false) }
     var showDeleteDialog by remember { mutableStateOf(false) }
     var titleInput by remember(run.title) { mutableStateOf(run.title) }
+
+    var isExportingVideo by remember { mutableStateOf(false) }
+    var exportProgress by remember { mutableFloatStateOf(0f) }
+    var exportedStoryFile by remember(run.id) { mutableStateOf<File?>(null) }
+    var exportStatusMessage by remember(run.id) { mutableStateOf<String?>(null) }
+    var exportErrorMessage by remember(run.id) { mutableStateOf<String?>(null) }
+
+    val legacySaveLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("video/mp4"),
+        onResult = { uri ->
+            val cached = exportedStoryFile ?: return@rememberLauncherForActivityResult
+            if (uri != null) {
+                scope.launch {
+                    try {
+                        ReliveStoryVideoExporter.copyFileToUri(context, cached, uri)
+                        exportStatusMessage = "Video Story berhasil disimpan!"
+                        exportErrorMessage = null
+                    } catch (t: Throwable) {
+                        exportErrorMessage = t.localizedMessage ?: "Gagal menyimpan file video."
+                    }
+                }
+            }
+        },
+    )
+
+    fun startStoryExport(shareAfterExport: Boolean) {
+        if (isExportingVideo) return
+        scope.launch {
+            isExportingVideo = true
+            exportErrorMessage = null
+            try {
+                val existing = exportedStoryFile?.takeIf { it.exists() }
+                val mp4File = if (existing != null) {
+                    existing
+                } else {
+                    exportProgress = 0.02f
+                    val result = ReliveStoryVideoExporter.exportStoryMp4(
+                        context = context,
+                        run = run,
+                        onProgress = { progress -> exportProgress = progress },
+                    )
+                    exportedStoryFile = result.cacheFile
+                    result.cacheFile
+                }
+
+                if (shareAfterExport) {
+                    ReliveStoryVideoExporter.launchShareStoryIntent(context, mp4File, run.title)
+                    exportStatusMessage = "Siap dibagikan ke Instagram / WhatsApp Story."
+                } else {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        ReliveStoryVideoExporter.saveToGalleryQPlus(context, mp4File, run.title)
+                        exportStatusMessage = "Video Story 9:16 tersimpan di Galeri (Movies/StepSix)."
+                    } else {
+                        val suggested = "StepSix_Story_${System.currentTimeMillis()}.mp4"
+                        legacySaveLauncher.launch(suggested)
+                    }
+                }
+            } catch (t: Throwable) {
+                exportErrorMessage = t.localizedMessage ?: "Gagal membuat video Story."
+            } finally {
+                isExportingVideo = false
+            }
+        }
+    }
 
     LaunchedEffect(isPlaying, speedMultiplier, run.id) {
         while (isPlaying && run.routePoints.size >= 2) {
@@ -229,14 +312,8 @@ fun RunReplayDetailScreen(
         }
     }
 
-    val currentPoint = remember(run.routePoints, replayProgress) {
-        if (run.routePoints.isEmpty()) null
-        else {
-            val idx = ((run.routePoints.size - 1) * replayProgress)
-                .roundToInt()
-                .coerceIn(0, run.routePoints.lastIndex)
-            run.routePoints[idx]
-        }
+    val currentFrame = remember(run.routePoints, replayProgress) {
+        interpolateRouteFrame(run.routePoints, replayProgress)
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -301,17 +378,17 @@ fun RunReplayDetailScreen(
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                // Relive-style Interactive Route Map Canvas
-                ReliveRouteCanvas(
+                // Relive-style Interactive 3D MapLibre Route Replay
+                ReliveMapLibreView(
                     routePoints = run.routePoints,
                     replayProgress = replayProgress,
+                    isPlaying = isPlaying,
                     isLiveMode = false,
                     tilt3D = is3DMode,
-                    emptyTitle = "Tidak Ada Data Koordinat GPS",
-                    emptySubtitle = "Sesi ini direkam tanpa pergerakan GPS.",
+                    statusBadgeText = if (is3DMode) "3D RELIVE FLYOVER" else "2D PETA RUTE",
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(280.dp),
+                        .height(300.dp),
                 )
 
                 // Relive Playback Controls Card
@@ -399,13 +476,13 @@ fun RunReplayDetailScreen(
                                     .fillMaxWidth()
                                     .testTag("replay_scrubber_slider"),
                             )
-                            if (currentPoint != null) {
+                            if (currentFrame != null) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
                                     Text(
-                                        text = "Waktu: ${formatDuration(currentPoint.elapsedSec)}",
+                                        text = "Waktu: ${formatDuration(currentFrame.elapsedSec)}",
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -413,18 +490,146 @@ fun RunReplayDetailScreen(
                                         text = String.format(
                                             Locale.US,
                                             "Kecepatan: %.1f km/j",
-                                            currentPoint.speedMps * 3.6,
+                                            currentFrame.speedMps * 3.6,
                                         ),
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.primary,
                                     )
                                     Text(
-                                        text = "Elevasi: ${currentPoint.altitude.roundToInt()} m",
+                                        text = "Elevasi: ${currentFrame.altitude.roundToInt()} m",
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
                             }
+                        } else {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = "Sesi ini direkam tanpa rute GPS (kurang dari 2 titik koordinat).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+
+                // Story Video Export & Share Card (9:16 Portrait MP4)
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    shape = RoundedCornerShape(22.dp),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MovieCreation,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Video Rekam Jejak Story (9:16)",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    text = "Ekspor MP4 animasi rute & statistik siap upload IG/WA Story.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+
+                        if (isExportingVideo) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                LinearProgressIndicator(
+                                    progress = { exportProgress.coerceIn(0f, 1f) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                Text(
+                                    text = "Merender video Story ${(exportProgress * 100).roundToInt()}%...",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Button(
+                                onClick = { startStoryExport(shareAfterExport = false) },
+                                enabled = !isExportingVideo,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("download_story_video_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Download,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Unduh MP4")
+                            }
+
+                            OutlinedButton(
+                                onClick = { startStoryExport(shareAfterExport = true) },
+                                enabled = !isExportingVideo,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("share_story_video_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Share,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Bagikan Story")
+                            }
+                        }
+
+                        if (exportStatusMessage != null) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CheckCircle,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Text(
+                                        text = exportStatusMessage!!,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                }
+                            }
+                        }
+
+                        if (exportErrorMessage != null) {
+                            Text(
+                                text = exportErrorMessage!!,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
                         }
                     }
                 }
