@@ -1,0 +1,6 @@
+{
+  "name": "StepSix",
+  "description": "Aplikasi pelacak lari dan jalan kaki ringan dengan GPS rute ala Relive, penghitung langkah, statistik performa harian, dan mode hemat baterai.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

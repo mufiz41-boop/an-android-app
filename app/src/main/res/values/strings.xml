@@ -1,0 +1,17 @@
+<resources>
+    <string name="app_name">StepSix</string>
+    <string name="tagline">Lari Ringan, Rute Hidup, Hemat Daya</string>
+    <string name="nav_home">Beranda</string>
+    <string name="nav_run">Lari</string>
+    <string name="nav_history">Riwayat</string>
+    <string name="nav_profile">Profil</string>
+    <string name="sign_in_google">Masuk dengan Google</string>
+    <string name="sign_out">Keluar Akun</string>
+    <string name="start_run">Mulai Lari</string>
+    <string name="pause_run">Jeda</string>
+    <string name="resume_run">Lanjutkan</string>
+    <string name="finish_run">Selesai &amp; Simpan</string>
+    <string name="battery_saver_label">Mode Hemat Baterai</string>
+    <string name="error_permission_location">Izin lokasi diperlukan untuk melacak rute GPS lari Anda.</string>
+    <string name="grant_permission">Izinkan Akses</string>
+</resources>

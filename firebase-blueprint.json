@@ -1,0 +1,197 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "User running preferences, daily step goal, and weight for calorie calculation.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated Firebase UID owning this profile."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Display name shown in the runner profile."
+        },
+        "dailyStepGoal": {
+          "type": "integer",
+          "description": "Target daily step count."
+        },
+        "weightKg": {
+          "type": "number",
+          "description": "User weight in kilograms for calorie estimation."
+        },
+        "batterySaverDefault": {
+          "type": "boolean",
+          "description": "Whether new runs default to battery saver GPS mode."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "dailyStepGoal",
+        "weightKg",
+        "batterySaverDefault",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RunSession": {
+      "title": "RunSession",
+      "description": "Recorded jogging or running session with GPS route points and telemetry.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated Firebase UID owning this run."
+        },
+        "title": {
+          "type": "string",
+          "description": "Session title, e.g. Lari Pagi."
+        },
+        "distanceMeters": {
+          "type": "number",
+          "description": "Total distance covered in meters."
+        },
+        "durationSeconds": {
+          "type": "integer",
+          "description": "Active running duration in seconds."
+        },
+        "steps": {
+          "type": "integer",
+          "description": "Step count recorded during this run."
+        },
+        "calories": {
+          "type": "integer",
+          "description": "Estimated kilocalories burned."
+        },
+        "avgPaceSecPerKm": {
+          "type": "integer",
+          "description": "Average pace in seconds per kilometer."
+        },
+        "elevationGainMeters": {
+          "type": "number",
+          "description": "Total cumulative elevation gain in meters."
+        },
+        "trackingMode": {
+          "type": "string",
+          "enum": ["HIGH_ACCURACY", "BALANCED", "BATTERY_SAVER"],
+          "description": "GPS power profile used for this run."
+        },
+        "batteryUsedPercent": {
+          "type": "integer",
+          "description": "Battery percentage consumed during this session."
+        },
+        "routePoints": {
+          "type": "array",
+          "description": "Bounded list (max 500) of GPS route coordinates for Relive-style replay."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "title",
+        "distanceMeters",
+        "durationSeconds",
+        "steps",
+        "calories",
+        "avgPaceSecPerKm",
+        "elevationGainMeters",
+        "trackingMode",
+        "batteryUsedPercent",
+        "routePoints",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DailyStat": {
+      "title": "DailyStat",
+      "description": "Aggregated daily steps, distance, duration, calories, and run count.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated Firebase UID."
+        },
+        "dateKey": {
+          "type": "string",
+          "description": "ISO local date key yyyy-MM-dd."
+        },
+        "totalSteps": {
+          "type": "integer",
+          "description": "Total steps recorded on this date."
+        },
+        "totalDistanceMeters": {
+          "type": "number",
+          "description": "Total distance in meters on this date."
+        },
+        "totalDurationSeconds": {
+          "type": "integer",
+          "description": "Total active duration in seconds on this date."
+        },
+        "totalCalories": {
+          "type": "integer",
+          "description": "Total calories burned on this date."
+        },
+        "runCount": {
+          "type": "integer",
+          "description": "Number of runs completed on this date."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "dateKey",
+        "totalSteps",
+        "totalDistanceMeters",
+        "totalDurationSeconds",
+        "totalCalories",
+        "runCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User running profile and preferences."
+    },
+    "/users/{userId}/runs/{runId}": {
+      "schema": { "$ref": "#/entities/RunSession" },
+      "description": "User's recorded running sessions with GPS route polyline."
+    },
+    "/users/{userId}/daily_stats/{dateKey}": {
+      "schema": { "$ref": "#/entities/DailyStat" },
+      "description": "Daily aggregated performance statistics per calendar date."
+    }
+  }
+}
