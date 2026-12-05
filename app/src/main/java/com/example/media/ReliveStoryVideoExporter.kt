@@ -17,6 +17,7 @@ import android.graphics.Typeface
 import android.media.Image
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
+import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.net.Uri
@@ -348,6 +349,53 @@ object ReliveStoryVideoExporter {
         prepared: PreparedMapBackground,
         onEncodeProgress: (Float) -> Unit,
     ) {
+        val candidateEncoders = findAvcEncoders()
+        var lastError: Throwable? = null
+
+        for (codecName in candidateEncoders) {
+            if (outputFile.exists()) {
+                outputFile.delete()
+            }
+            try {
+                encodeWithCodec(
+                    codecName = codecName,
+                    outputFile = outputFile,
+                    run = run,
+                    prepared = prepared,
+                    onEncodeProgress = onEncodeProgress,
+                )
+                if (outputFile.exists() && outputFile.length() > 0L) {
+                    return
+                }
+            } catch (t: Throwable) {
+                lastError = t
+            }
+        }
+        throw lastError ?: IllegalStateException("Gagal membuat video MP4 dengan encoder perangkat.")
+    }
+
+    private fun findAvcEncoders(): List<String?> {
+        val list = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
+            .filter { it.isEncoder && it.supportedTypes.any { t -> t.equals(MediaFormat.MIMETYPE_VIDEO_AVC, ignoreCase = true) } }
+        val software = list.filter {
+            it.name.startsWith("c2.android.", ignoreCase = true) ||
+                it.name.startsWith("OMX.google.", ignoreCase = true)
+        }.map { it.name }
+        val nonGoldfishHardware = list.filter {
+            !it.name.contains("goldfish", ignoreCase = true) && it.name !in software
+        }.map { it.name }
+        // Prefer real device hardware encoder first (skipping buggy emulator goldfish if software exists), then software fallback
+        val ordered = (nonGoldfishHardware + software).distinct()
+        return if (ordered.isNotEmpty()) ordered else listOf(null)
+    }
+
+    private fun encodeWithCodec(
+        codecName: String?,
+        outputFile: File,
+        run: RunSession,
+        prepared: PreparedMapBackground,
+        onEncodeProgress: (Float) -> Unit,
+    ) {
         val format = MediaFormat.createVideoFormat(
             MediaFormat.MIMETYPE_VIDEO_AVC,
             STORY_WIDTH,
@@ -362,12 +410,17 @@ object ReliveStoryVideoExporter {
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
         }
 
-        val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-        val muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        val codec = if (codecName != null) {
+            MediaCodec.createByCodecName(codecName)
+        } else {
+            MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        }
         val frameBitmap = Bitmap.createBitmap(STORY_WIDTH, STORY_HEIGHT, Bitmap.Config.ARGB_8888)
         val frameCanvas = Canvas(frameBitmap)
         val argbPixels = IntArray(STORY_WIDTH * STORY_HEIGHT)
 
+        var muxer: MediaMuxer? = null
+        var pendingOutputFormat: MediaFormat? = null
         var muxerStarted = false
         var trackIndex = -1
         var encodedFrameCount = 0L
@@ -390,11 +443,7 @@ object ReliveStoryVideoExporter {
                         tryAgainCount++
                         if (tryAgainCount > 250) break
                     } else if (outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                        if (!muxerStarted) {
-                            trackIndex = muxer.addTrack(codec.outputFormat)
-                            muxer.start()
-                            muxerStarted = true
-                        }
+                        pendingOutputFormat = codec.outputFormat
                     } else if (outputIndex >= 0) {
                         tryAgainCount = 0
                         val encodedData = codec.getOutputBuffer(outputIndex)
@@ -402,14 +451,25 @@ object ReliveStoryVideoExporter {
                             if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
                                 bufferInfo.size = 0
                             }
-                            if (bufferInfo.size > 0 && muxerStarted) {
+                            if (bufferInfo.size > 0) {
+                                if (!muxerStarted) {
+                                    val outFmt = pendingOutputFormat ?: codec.outputFormat
+                                    val newMuxer = MediaMuxer(
+                                        outputFile.absolutePath,
+                                        MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4,
+                                    )
+                                    trackIndex = newMuxer.addTrack(outFmt)
+                                    newMuxer.start()
+                                    muxer = newMuxer
+                                    muxerStarted = true
+                                }
                                 encodedData.position(bufferInfo.offset)
                                 encodedData.limit(bufferInfo.offset + bufferInfo.size)
                                 val safePts = max(lastPtsUs + 1L, bufferInfo.presentationTimeUs)
                                 bufferInfo.presentationTimeUs = safePts
                                 lastPtsUs = safePts
                                 encodedFrameCount++
-                                muxer.writeSampleData(trackIndex, encodedData, bufferInfo)
+                                muxer?.writeSampleData(trackIndex, encodedData, bufferInfo)
                             }
                         }
                         codec.releaseOutputBuffer(outputIndex, false)
@@ -431,7 +491,7 @@ object ReliveStoryVideoExporter {
                 error("Encoder video kehabisan waktu menunggu buffer input.")
             }
 
-            val yuvByteSize = STORY_WIDTH * STORY_HEIGHT * 3 / 2
+            val defaultYuvByteSize = STORY_WIDTH * STORY_HEIGHT * 3 / 2
 
             for (frameIdx in 0 until STORY_TOTAL_FRAMES) {
                 val rawProgress = (frameIdx.toFloat() / (STORY_ANIM_FRAMES - 1).toFloat()).coerceIn(0f, 1f)
@@ -445,13 +505,13 @@ object ReliveStoryVideoExporter {
                 val ptsUs = frameIdx * frameDurationUs
                 val inputImage = codec.getInputImage(inputIndex)
                 if (inputImage != null) {
-                    writeArgbToYuvImage(argbPixels, STORY_WIDTH, STORY_HEIGHT, inputImage)
-                    codec.queueInputBuffer(inputIndex, 0, yuvByteSize, ptsUs, 0)
+                    val writtenBytes = writeArgbToYuvImage(argbPixels, STORY_WIDTH, STORY_HEIGHT, inputImage)
+                    codec.queueInputBuffer(inputIndex, 0, writtenBytes, ptsUs, 0)
                 } else {
                     val inputBuffer = codec.getInputBuffer(inputIndex)
                         ?: error("Buffer input encoder tidak tersedia.")
                     writeArgbToI420Buffer(argbPixels, STORY_WIDTH, STORY_HEIGHT, inputBuffer)
-                    codec.queueInputBuffer(inputIndex, 0, yuvByteSize, ptsUs, 0)
+                    codec.queueInputBuffer(inputIndex, 0, defaultYuvByteSize, ptsUs, 0)
                 }
 
                 drainEncoder(endOfStream = false)
@@ -470,7 +530,7 @@ object ReliveStoryVideoExporter {
             )
             drainEncoder(endOfStream = true)
 
-            if (encodedFrameCount == 0L) {
+            if (encodedFrameCount == 0L || !muxerStarted) {
                 error("Tidak ada frame video yang berhasil dirender.")
             }
         } finally {
@@ -483,15 +543,18 @@ object ReliveStoryVideoExporter {
                 codec.release()
             } catch (_: Throwable) {
             }
-            try {
-                if (muxerStarted && encodedFrameCount > 0L) {
-                    muxer.stop()
+            val activeMuxer = muxer
+            if (activeMuxer != null) {
+                try {
+                    if (muxerStarted && encodedFrameCount > 0L) {
+                        activeMuxer.stop()
+                    }
+                } catch (_: Throwable) {
                 }
-            } catch (_: Throwable) {
-            }
-            try {
-                muxer.release()
-            } catch (_: Throwable) {
+                try {
+                    activeMuxer.release()
+                } catch (_: Throwable) {
+                }
             }
         }
     }
@@ -501,7 +564,7 @@ object ReliveStoryVideoExporter {
         width: Int,
         height: Int,
         image: Image,
-    ) {
+    ): Int {
         val planes = image.planes
         val yBuffer = planes[0].buffer
         val uBuffer = planes[1].buffer
@@ -539,6 +602,14 @@ object ReliveStoryVideoExporter {
                     vBuffer.put(vRowOffset + uvCol * vPixelStride, v.toByte())
                 }
             }
+        }
+
+        val yBytes = yRowStride * height
+        val uvHeight = height / 2
+        return if (uPixelStride == 1) {
+            yBytes + uRowStride * uvHeight + vRowStride * uvHeight
+        } else {
+            yBytes + uRowStride * uvHeight
         }
     }
 
